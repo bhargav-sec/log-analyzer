@@ -2,9 +2,11 @@
 
 import { useState, useRef, useCallback, useMemo } from "react";
 
+type Severity = "low" | "medium" | "high" | "critical";
+
 type Threat = {
   name: string;
-  severity: "low" | "medium" | "high" | "critical";
+  severity: Severity;
   evidence: string;
   plain_explanation: string;
 };
@@ -18,7 +20,7 @@ type IOCs = {
 };
 type FlaggedLine = {
   line_number: number;
-  severity: "low" | "medium" | "high" | "critical";
+  severity: Severity;
   reason: string;
 };
 type Analysis = {
@@ -31,7 +33,7 @@ type Analysis = {
   provider: string;
 };
 type QAItem = { question: string; answer: string; provider: string };
-type Severity = "low" | "medium" | "high" | "critical";
+type FilterMode = "all" | "critical" | "high" | "medium_plus";
 
 const SEVERITY_BADGE: Record<Severity, string> = {
   low: "bg-green-900/40 text-green-300 border-green-700",
@@ -46,6 +48,41 @@ const LINE_BG: Record<Severity, string> = {
   high: "bg-orange-900/25 border-l-4 border-orange-600",
   critical: "bg-red-900/30 border-l-4 border-red-600",
 };
+
+const VERDICT_STYLES: Record<Severity | "none", { bg: string; emoji: string; label: string; text: string }> = {
+  none: {
+    bg: "bg-slate-800 border-slate-700",
+    emoji: "🟢",
+    label: "CLEAN",
+    text: "text-green-300",
+  },
+  low: {
+    bg: "bg-green-900/30 border-green-700",
+    emoji: "🟢",
+    label: "LOW",
+    text: "text-green-300",
+  },
+  medium: {
+    bg: "bg-yellow-900/30 border-yellow-700",
+    emoji: "🟡",
+    label: "MEDIUM",
+    text: "text-yellow-300",
+  },
+  high: {
+    bg: "bg-orange-900/30 border-orange-700",
+    emoji: "🟠",
+    label: "HIGH",
+    text: "text-orange-300",
+  },
+  critical: {
+    bg: "bg-red-900/40 border-red-700",
+    emoji: "🔴",
+    label: "CRITICAL",
+    text: "text-red-300",
+  },
+};
+
+const SEVERITY_RANK: Record<Severity, number> = { low: 1, medium: 2, high: 3, critical: 4 };
 
 const SAMPLES: Record<string, { label: string; content: string }> = {
   ssh: {
@@ -86,6 +123,8 @@ export default function Page() {
   const [qaError, setQaError] = useState<string | null>(null);
   const [qaHistory, setQaHistory] = useState<QAItem[]>([]);
 
+  const [filter, setFilter] = useState<FilterMode>("all");
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   async function readFile(file: File) {
@@ -116,12 +155,14 @@ export default function Page() {
     setResult(null);
     setError(null);
     setQaHistory([]);
+    setFilter("all");
   }
 
   async function analyze() {
     setError(null);
     setResult(null);
     setQaHistory([]);
+    setFilter("all");
     if (!logs.trim()) {
       setError("Paste log content, drop a file, or pick a sample first.");
       return;
@@ -258,6 +299,7 @@ export default function Page() {
                 setResult(null);
                 setError(null);
                 setQaHistory([]);
+                setFilter("all");
               }}
               className="text-sm text-slate-400 hover:text-slate-200"
             >
@@ -268,9 +310,32 @@ export default function Page() {
         </div>
       </section>
 
-      {result && <Results result={result} logs={logs} qaHistory={qaHistory} question={question} setQuestion={setQuestion} askFollowUp={askFollowUp} qaLoading={qaLoading} qaError={qaError} copyJson={copyJson} downloadMarkdown={downloadMarkdown} />}
+      {result && (
+        <Results
+          result={result}
+          logs={logs}
+          qaHistory={qaHistory}
+          question={question}
+          setQuestion={setQuestion}
+          askFollowUp={askFollowUp}
+          qaLoading={qaLoading}
+          qaError={qaError}
+          copyJson={copyJson}
+          downloadMarkdown={downloadMarkdown}
+          filter={filter}
+          setFilter={setFilter}
+        />
+      )}
     </main>
   );
+}
+
+function passesFilter(sev: Severity, mode: FilterMode) {
+  if (mode === "all") return true;
+  if (mode === "critical") return sev === "critical";
+  if (mode === "high") return sev === "high" || sev === "critical";
+  if (mode === "medium_plus") return SEVERITY_RANK[sev] >= 2;
+  return true;
 }
 
 function Results(props: {
@@ -284,8 +349,49 @@ function Results(props: {
   qaError: string | null;
   copyJson: () => void;
   downloadMarkdown: () => void;
+  filter: FilterMode;
+  setFilter: (m: FilterMode) => void;
 }) {
-  const { result, logs, qaHistory, question, setQuestion, askFollowUp, qaLoading, qaError, copyJson, downloadMarkdown } = props;
+  const {
+    result,
+    logs,
+    qaHistory,
+    question,
+    setQuestion,
+    askFollowUp,
+    qaLoading,
+    qaError,
+    copyJson,
+    downloadMarkdown,
+    filter,
+    setFilter,
+  } = props;
+
+  const counts = useMemo(() => {
+    const c: Record<Severity, number> = { low: 0, medium: 0, high: 0, critical: 0 };
+    result.threats.forEach((t) => {
+      c[t.severity] = (c[t.severity] || 0) + 1;
+    });
+    return c;
+  }, [result.threats]);
+
+  const overall: Severity | "none" = useMemo(() => {
+    if (result.threats.length === 0) return "none";
+    let worst: Severity = "low";
+    result.threats.forEach((t) => {
+      if (SEVERITY_RANK[t.severity] > SEVERITY_RANK[worst]) worst = t.severity;
+    });
+    return worst;
+  }, [result.threats]);
+
+  const visibleThreats = useMemo(
+    () => result.threats.filter((t) => passesFilter(t.severity, filter)),
+    [result.threats, filter]
+  );
+  const visibleFlagged = useMemo(
+    () => result.flagged_lines.filter((f) => passesFilter(f.severity, filter)),
+    [result.flagged_lines, filter]
+  );
 
   return (
     <section className="mt-10 space-y-6">
@@ -307,15 +413,28 @@ function Results(props: {
         <p className="text-slate-200 leading-relaxed">{result.summary}</p>
       </div>
 
+      <VerdictBanner overall={overall} counts={counts} totalThreats={result.threats.length} />
+
+      <FilterBar filter={filter} setFilter={setFilter} counts={counts} />
+
       <IOCsPanel iocs={result.iocs} />
 
       <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
-        <h2 className="text-lg font-semibold mb-3">Detected threats</h2>
+        <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+          <h2 className="text-lg font-semibold">Detected threats</h2>
+          {filter !== "all" && (
+            <span className="text-xs text-slate-400">
+              showing {visibleThreats.length} of {result.threats.length}
+            </span>
+          )}
+        </div>
         {result.threats.length === 0 ? (
           <p className="text-slate-400 text-sm">No threats detected.</p>
+        ) : visibleThreats.length === 0 ? (
+          <p className="text-slate-400 text-sm">No threats match the current filter.</p>
         ) : (
           <ul className="space-y-3">
-            {result.threats.map((t, i) => (
+            {visibleThreats.map((t, i) => (
               <li key={i} className="border border-slate-800 rounded-md p-3">
                 <div className="flex items-center gap-2 mb-1 flex-wrap">
                   <span className={`text-xs px-2 py-0.5 rounded border ${SEVERITY_BADGE[t.severity]}`}>
@@ -335,7 +454,7 @@ function Results(props: {
         )}
       </div>
 
-      <AnnotatedLog logs={logs} flagged={result.flagged_lines} />
+      <AnnotatedLog logs={logs} flagged={visibleFlagged} totalLines={result.flagged_lines.length} filter={filter} />
 
       <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
         <h2 className="text-lg font-semibold mb-3">Recommended actions</h2>
@@ -387,6 +506,95 @@ function Results(props: {
   );
 }
 
+function VerdictBanner({
+  overall,
+  counts,
+  totalThreats,
+}: {
+  overall: Severity | "none";
+  counts: Record<Severity, number>;
+  totalThreats: number;
+}) {
+  const v = VERDICT_STYLES[overall];
+  const message =
+    overall === "none"
+      ? "No threats detected"
+      : overall === "critical"
+      ? "Immediate attention required"
+      : overall === "high"
+      ? "Investigate as soon as possible"
+      : overall === "medium"
+      ? "Worth a closer look"
+      : "Low-priority findings";
+
+  return (
+    <div className={`p-5 rounded-lg border-2 ${v.bg}`}>
+      <div className="flex items-center justify-between gap-3 flex-wrap">
+        <div className="flex items-center gap-3">
+          <span className="text-2xl">{v.emoji}</span>
+          <div>
+            <div className={`text-lg font-bold ${v.text}`}>{v.label}</div>
+            <div className="text-sm text-slate-300">{message}</div>
+          </div>
+        </div>
+        {totalThreats > 0 && (
+          <div className="flex items-center gap-2 flex-wrap">
+            <Counter label="critical" value={counts.critical} sev="critical" />
+            <Counter label="high" value={counts.high} sev="high" />
+            <Counter label="medium" value={counts.medium} sev="medium" />
+            <Counter label="low" value={counts.low} sev="low" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Counter({ label, value, sev }: { label: string; value: number; sev: Severity }) {
+  const dim = value === 0 ? "opacity-40" : "";
+  return (
+    <span className={`text-xs px-2 py-1 rounded border ${SEVERITY_BADGE[sev]} ${dim}`}>
+      {value} {label}
+    </span>
+  );
+}
+
+function FilterBar({
+  filter,
+  setFilter,
+  counts,
+}: {
+  filter: FilterMode;
+  setFilter: (m: FilterMode) => void;
+  counts: Record<Severity, number>;
+}) {
+  const total = counts.low + counts.medium + counts.high + counts.critical;
+  if (total === 0) return null;
+
+  const Btn = ({ mode, label }: { mode: FilterMode; label: string }) => (
+    <button
+      onClick={() => setFilter(mode)}
+      className={`text-xs px-3 py-1.5 rounded border ${
+        filter === mode
+          ? "bg-indigo-600 border-indigo-500 text-white"
+          : "bg-slate-800/60 border-slate-700 text-slate-300 hover:bg-slate-800"
+      }`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="flex items-center gap-2 flex-wrap text-sm">
+      <span className="text-slate-400 mr-1">Filter:</span>
+      <Btn mode="all" label={`All (${total})`} />
+      <Btn mode="critical" label={`Critical (${counts.critical})`} />
+      <Btn mode="high" label={`High+ (${counts.high + counts.critical})`} />
+      <Btn mode="medium_plus" label={`Medium+ (${counts.medium + counts.high + counts.critical})`} />
+    </div>
+  );
+}
+
 function IOCsPanel({ iocs }: { iocs: IOCs }) {
   const groups: Array<{ label: string; items: string[] }> = [
     { label: "IPs", items: iocs.ips },
@@ -431,7 +639,17 @@ function IOCsPanel({ iocs }: { iocs: IOCs }) {
   );
 }
 
-function AnnotatedLog({ logs, flagged }: { logs: string; flagged: FlaggedLine[] }) {
+function AnnotatedLog({
+  logs,
+  flagged,
+  totalLines,
+  filter,
+}: {
+  logs: string;
+  flagged: FlaggedLine[];
+  totalLines: number;
+  filter: FilterMode;
+}) {
   const lines = useMemo(() => logs.split(/\r?\n/), [logs]);
   const flaggedMap = useMemo(() => {
     const m = new Map<number, FlaggedLine>();
@@ -444,7 +662,9 @@ function AnnotatedLog({ logs, flagged }: { logs: string; flagged: FlaggedLine[] 
       <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
         <h2 className="text-lg font-semibold">Annotated log</h2>
         <span className="text-xs text-slate-400">
-          {flagged.length} of {lines.length} lines flagged
+          {filter === "all"
+            ? `${flagged.length} of ${lines.length} lines flagged`
+            : `${flagged.length} of ${totalLines} flagged lines shown (filter active)`}
         </span>
       </div>
       <div className="rounded-md bg-slate-950 border border-slate-800 overflow-hidden">
