@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 export const runtime = "nodejs";
 export const maxDuration = 30;
 
-const SYSTEM_PROMPT = `You are a security log analysis assistant. The user will paste log content in any format (syslog, JSON, CloudTrail, Windows events, nginx, etc.). Analyze it and return ONLY a JSON object matching this exact schema, with no prose, no markdown, no code fences:
+const SYSTEM_ANALYZE = `You are a security log analysis assistant. The user will paste log content in any format (syslog, JSON, CloudTrail, Windows events, nginx, etc.). Analyze it and return ONLY a JSON object matching this exact schema, with no prose, no markdown, no code fences:
 
 {
   "summary": "Plain-English overview of what's in the logs (2-4 sentences).",
@@ -26,6 +26,8 @@ Rules:
 - Only include IOCs that actually appear in the logs.
 - Keep recommended_actions concrete and short.
 - Return ONLY the JSON object.`;
+
+const SYSTEM_QA = `You are a security analyst assistant. The user has already analyzed a log file and now has a follow-up question. You will be given the original logs, the prior analysis, and the new question. Answer the question concisely (3-8 sentences max), referencing specific log lines or IOCs when relevant. Plain text, no markdown, no JSON.`;
 
 const TRUNCATE_CHARS = 60000;
 
@@ -65,79 +67,113 @@ function normalize(obj: any) {
   };
 }
 
-async function callGroq(logs: string) {
+async function callGroq(messages: any[], jsonMode: boolean) {
   const key = process.env.GROQ_API_KEY;
   if (!key) throw new Error("GROQ_API_KEY not set");
+  const body: any = {
+    model: "llama-3.3-70b-versatile",
+    temperature: 0.2,
+    messages,
+  };
+  if (jsonMode) body.response_format = { type: "json_object" };
+
   const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify({
-      model: "llama-3.3-70b-versatile",
-      temperature: 0.2,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: `Analyze these logs:\n\n${logs}` },
-      ],
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`Groq ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
   const text = data?.choices?.[0]?.message?.content;
   if (!text) throw new Error("Groq returned no content");
-  const parsed = safeParseJson(text);
-  if (!parsed) throw new Error("Groq returned non-JSON");
-  return parsed;
+  return text;
 }
 
-async function callGemini(logs: string) {
+async function callGemini(systemText: string, userText: string, jsonMode: boolean) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY not set");
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${key}`;
+  const body: any = {
+    systemInstruction: { parts: [{ text: systemText }] },
+    contents: [{ role: "user", parts: [{ text: userText }] }],
+    generationConfig: { temperature: 0.2 },
+  };
+  if (jsonMode) body.generationConfig.responseMimeType = "application/json";
+
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ role: "user", parts: [{ text: `Analyze these logs:\n\n${logs}` }] }],
-      generationConfig: { temperature: 0.2, responseMimeType: "application/json" },
-    }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`Gemini ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
   if (!text) throw new Error("Gemini returned no content");
-  const parsed = safeParseJson(text);
-  if (!parsed) throw new Error("Gemini returned non-JSON");
-  return parsed;
+  return text;
+}
+
+async function runAnalyze(logs: string) {
+  const userMsg = `Analyze these logs:\n\n${logs}`;
+  let raw: string | null = null;
+  let provider = "";
+  let groqError: string | null = null;
+  try {
+    raw = await callGroq(
+      [{ role: "system", content: SYSTEM_ANALYZE }, { role: "user", content: userMsg }],
+      true
+    );
+    provider = "Groq (llama-3.3-70b)";
+  } catch (e: any) {
+    groqError = e?.message || "groq failed";
+    raw = await callGemini(SYSTEM_ANALYZE, userMsg, true);
+    provider = "Gemini (1.5-flash)";
+  }
+  const parsed = safeParseJson(raw!);
+  if (!parsed) throw new Error(`Provider returned non-JSON. Groq: ${groqError ?? "ok"}.`);
+  return { ...normalize(parsed), provider };
+}
+
+async function runQA(logs: string, analysis: any, question: string) {
+  const userMsg = `Original logs:\n${logs}\n\nPrior analysis (JSON):\n${JSON.stringify(analysis)}\n\nQuestion: ${question}`;
+  let raw: string | null = null;
+  let provider = "";
+  try {
+    raw = await callGroq(
+      [{ role: "system", content: SYSTEM_QA }, { role: "user", content: userMsg }],
+      false
+    );
+    provider = "Groq (llama-3.3-70b)";
+  } catch (e: any) {
+    raw = await callGemini(SYSTEM_QA, userMsg, false);
+    provider = "Gemini (1.5-flash)";
+  }
+  return { answer: raw!.trim(), provider };
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const { logs } = await req.json();
-    if (!logs || typeof logs !== "string" || !logs.trim()) {
-      return NextResponse.json({ error: "logs is required" }, { status: 400 });
-    }
-    const truncated = truncate(logs);
-    let raw: any = null;
-    let provider = "";
-    let groqError: string | null = null;
-    try {
-      raw = await callGroq(truncated);
-      provider = "Groq (llama-3.3-70b)";
-    } catch (e: any) {
-      groqError = e?.message || "groq failed";
-      try {
-        raw = await callGemini(truncated);
-        provider = "Gemini (1.5-flash)";
-      } catch (e2: any) {
-        return NextResponse.json(
-          { error: `Both providers failed. Groq: ${groqError}. Gemini: ${e2?.message || "unknown"}` },
-          { status: 502 }
-        );
+    const body = await req.json();
+    const mode = body?.mode || "analyze";
+
+    if (mode === "analyze") {
+      const logs = body?.logs;
+      if (!logs || typeof logs !== "string" || !logs.trim()) {
+        return NextResponse.json({ error: "logs is required" }, { status: 400 });
       }
+      const result = await runAnalyze(truncate(logs));
+      return NextResponse.json(result);
     }
-    return NextResponse.json({ ...normalize(raw), provider });
+
+    if (mode === "qa") {
+      const { logs, analysis, question } = body || {};
+      if (!logs || !analysis || !question || typeof question !== "string" || !question.trim()) {
+        return NextResponse.json({ error: "logs, analysis, and question are required" }, { status: 400 });
+      }
+      const result = await runQA(truncate(logs), analysis, question);
+      return NextResponse.json(result);
+    }
+
+    return NextResponse.json({ error: "unknown mode" }, { status: 400 });
   } catch (e: any) {
     return NextResponse.json({ error: e?.message || "Unknown error" }, { status: 500 });
   }
