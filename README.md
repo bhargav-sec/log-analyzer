@@ -4,6 +4,12 @@ An AI-powered log analysis tool that runs entirely in the browser. Paste any log
 
 Live demo: https://log-analyzer-eta-nine.vercel.app
 
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) - request flow, why this stack
+- [Design decisions](docs/DECISIONS.md) - tradeoffs and what I would revisit
+- [Interview talking points](docs/INTERVIEW.md) - anticipated questions and answers
+
 ## Features
 
 - Paste, drop, or upload log files up to 2 MB (.log, .txt, .json, .csv)
