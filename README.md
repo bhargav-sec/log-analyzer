@@ -1,0 +1,55 @@
+# Log Analyzer
+
+An AI-powered log analysis tool that runs entirely in the browser. Paste any log file (syslog, JSON, CloudTrail, nginx, Windows events) and get a plain-English summary, detected threats with severity ratings, extracted indicators of compromise, recommended actions, and a follow-up Q and A box, all on a single page.
+
+Live demo: https://log-analyzer-eta-nine.vercel.app
+
+## Features
+
+- Paste, drop, or upload log files up to 2 MB (.log, .txt, .json, .csv)
+- One-click sample logs: SSH brute-force, AWS CloudTrail, nginx scan
+- AI analysis with Groq (Llama 3.3 70B) primary and Gemini 1.5 Flash fallback
+- Structured output: summary, threats with severity, IOCs, recommended actions, confidence score
+- Follow-up Q and A in plain English, no need to re-paste logs
+- Export results as JSON or download as Markdown
+- Zero infrastructure: no database, no daemons, runs serverlessly on Vercel free tier
+
+## How it works
+
+The frontend is a single Next.js page. User input is sent to a Vercel serverless function that calls Groq first with strict JSON mode, and falls back to Gemini if Groq fails. API keys live only in Vercel environment variables and are never exposed to the browser.
+
+## Stack
+
+- Next.js 14 with App Router and Tailwind CSS for the frontend
+- Vercel serverless function with Node.js runtime for the API route
+- Groq API plus Llama 3.3 70B as the primary AI provider
+- Google Gemini 1.5 Flash as automatic fallback
+- Vercel free tier for hosting, auto-deploys on git push
+
+## Run locally
+
+You need Node.js 18 or newer, a free Groq key from console.groq.com, and a free Gemini key from aistudio.google.com.
+
+Clone the repo, install dependencies, copy the env file, paste your keys, and run npm run dev. The app will be at localhost port 3000.
+
+## Deploy your own copy
+
+1. Fork this repo on GitHub
+2. Sign in to vercel.com with GitHub
+3. Click Add New, then Project, import your fork
+4. Add environment variables GROQ_API_KEY and GEMINI_API_KEY
+5. Click Deploy
+
+Every git push to main triggers an automatic redeploy.
+
+## Limitations
+
+- 2 MB file upload limit
+- 60,000 character truncation before the AI call
+- No persistence, analyses live only in the browser tab
+- No authentication, anyone with the URL can use it
+- 30-second serverless function timeout
+
+## License
+
+MIT
