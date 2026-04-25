@@ -8,7 +8,7 @@ Next.js gives me page routing, an API route in the same project, and a one-click
 
 ## Styling: Tailwind over a component library
 
-Tailwind keeps the styling in the same file as the markup, which made it faster to iterate the layout. I avoided shadcn or MUI because I did not need a design system, only a single page.
+Tailwind keeps the styling in the same file as the markup, which made it faster to iterate the layout. I avoided component libraries because I did not need a design system, only a single page.
 
 ## Hosting: Vercel over Cloudflare Pages
 
@@ -20,11 +20,23 @@ Groq was chosen as primary because its inference latency on Llama 3.3 70B is unu
 
 ## JSON contract over freeform text
 
-The model is forced to return a strict JSON shape. This is enforced two ways: a system prompt that describes the schema and forbids prose, and the provider native JSON mode (response_format on Groq, responseMimeType on Gemini). The frontend never has to parse natural language.
+The model is forced to return a strict JSON shape covering summary, threats, IOCs, flagged lines, recommended actions, and confidence. This is enforced two ways: a system prompt that describes the schema and forbids prose, and the provider native JSON mode (response_format on Groq, responseMimeType on Gemini). The frontend never has to parse natural language.
 
 ## Truncation at 60,000 characters
 
 Real-world log files can be megabytes. Sending the full file blows past context limits and burns money on the paid tier. Truncation keeps responses fast and free, with an explicit notice that input was cut.
+
+## Per-line annotation over block-level only
+
+Earlier versions only listed threats and IOCs. The model now also returns flagged_lines with 1-indexed line numbers and per-line severity. The frontend renders the original log with severity-colored highlighting on the exact lines the AI considered suspicious. This bridges the gap between AI verdict and analyst verification: the analyst can see at a glance which lines triggered each finding instead of re-reading the whole input.
+
+## Plain-English explanations alongside technical evidence
+
+Each threat has both a technical evidence field and a plain_explanation field. This lets the same output serve a SOC analyst (who reads the evidence) and a non-technical reviewer (who reads the explanation) without forking the UI into two modes.
+
+## Severity verdict, counters, and filter
+
+The frontend computes a single overall verdict from the worst threat severity, displays per-severity counters, and offers filter buttons (All, Critical, High+, Medium+) that scope both the threats list and the annotated log highlighting. This is purely client-side; the API is unchanged. The verdict banner answers "should I worry?" in one second; the filter is for triage when there are many findings.
 
 ## No authentication
 
@@ -39,3 +51,4 @@ Analyses are not saved. This is intentional: log content can contain credentials
 - Streaming responses so the user sees the summary appear word-by-word rather than waiting for the full JSON.
 - A small client-side cache so refreshing the page does not clear an analysis the user is still reading.
 - Per-IP rate limiting at the API route to prevent quota exhaustion if the URL is shared widely.
+- A history drawer if persistence is added later.

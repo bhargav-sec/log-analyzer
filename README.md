@@ -1,12 +1,12 @@
 # Log Analyzer
 
-An AI-powered log analysis tool that runs entirely in the browser. Paste any log file (syslog, JSON, CloudTrail, nginx, Windows events) and get a plain-English summary, detected threats with severity ratings, extracted indicators of compromise, recommended actions, and a follow-up Q and A box, all on a single page.
+An AI-powered log analysis tool that runs entirely in the browser. Paste any log file (syslog, JSON, CloudTrail, nginx, Windows events, anything) and get a severity verdict, plain-English summary, detected threats with per-line highlighting in the original log, extracted indicators of compromise, recommended actions, and a follow-up Q and A box, all on a single page.
 
 Live demo: https://log-analyzer-eta-nine.vercel.app
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) - request flow, why this stack
+- [Architecture](docs/ARCHITECTURE.md) - request flow, response schema, why this stack
 - [Design decisions](docs/DECISIONS.md) - tradeoffs and what I would revisit
 - [Interview talking points](docs/INTERVIEW.md) - anticipated questions and answers
 
@@ -15,14 +15,18 @@ Live demo: https://log-analyzer-eta-nine.vercel.app
 - Paste, drop, or upload log files up to 2 MB (.log, .txt, .json, .csv)
 - One-click sample logs: SSH brute-force, AWS CloudTrail, nginx scan
 - AI analysis with Groq (Llama 3.3 70B) primary and Gemini 1.5 Flash fallback
-- Structured output: summary, threats with severity, IOCs, recommended actions, confidence score
+- Severity verdict banner with per-level counters (critical, high, medium, low)
+- Severity filter (All, Critical, High plus, Medium plus) that scopes threats and highlighted lines together
+- Indicators of compromise grouped by IPs, ports, event IDs, users, domains, hashes
+- Per-threat plain-English explanation alongside the technical evidence
+- Annotated log view: original input with line numbers and severity-colored backgrounds on flagged lines
 - Follow-up Q and A in plain English, no need to re-paste logs
 - Export results as JSON or download as Markdown
 - Zero infrastructure: no database, no daemons, runs serverlessly on Vercel free tier
 
 ## How it works
 
-The frontend is a single Next.js page. User input is sent to a Vercel serverless function that calls Groq first with strict JSON mode, and falls back to Gemini if Groq fails. API keys live only in Vercel environment variables and are never exposed to the browser.
+The frontend is a single Next.js page. User input is sent to a Vercel serverless function that calls Groq first with strict JSON mode, and falls back to Gemini if Groq fails. The model returns a structured response covering summary, threats, IOCs, flagged lines, and recommended actions. API keys live only in Vercel environment variables and are never exposed to the browser.
 
 ## Stack
 
