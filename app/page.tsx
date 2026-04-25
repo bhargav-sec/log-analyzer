@@ -1,24 +1,50 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useMemo } from "react";
 
-type Threat = { name: string; severity: "low" | "medium" | "high" | "critical"; evidence: string };
-type IOCs = { ips: string[]; users: string[]; domains: string[]; hashes: string[] };
+type Threat = {
+  name: string;
+  severity: "low" | "medium" | "high" | "critical";
+  evidence: string;
+  plain_explanation: string;
+};
+type IOCs = {
+  ips: string[];
+  users: string[];
+  domains: string[];
+  hashes: string[];
+  ports: string[];
+  event_ids: string[];
+};
+type FlaggedLine = {
+  line_number: number;
+  severity: "low" | "medium" | "high" | "critical";
+  reason: string;
+};
 type Analysis = {
   summary: string;
   threats: Threat[];
   iocs: IOCs;
+  flagged_lines: FlaggedLine[];
   recommended_actions: string[];
   confidence: number;
   provider: string;
 };
 type QAItem = { question: string; answer: string; provider: string };
+type Severity = "low" | "medium" | "high" | "critical";
 
-const SEVERITY_STYLES: Record<Threat["severity"], string> = {
+const SEVERITY_BADGE: Record<Severity, string> = {
   low: "bg-green-900/40 text-green-300 border-green-700",
   medium: "bg-yellow-900/40 text-yellow-300 border-yellow-700",
   high: "bg-orange-900/40 text-orange-300 border-orange-700",
   critical: "bg-red-900/40 text-red-300 border-red-700",
+};
+
+const LINE_BG: Record<Severity, string> = {
+  low: "bg-green-900/20 border-l-4 border-green-600",
+  medium: "bg-yellow-900/20 border-l-4 border-yellow-600",
+  high: "bg-orange-900/25 border-l-4 border-orange-600",
+  critical: "bg-red-900/30 border-l-4 border-red-600",
 };
 
 const SAMPLES: Record<string, { label: string; content: string }> = {
@@ -158,11 +184,11 @@ export default function Page() {
   }
 
   return (
-    <main className="max-w-5xl mx-auto px-6 py-10">
+    <main className="max-w-6xl mx-auto px-6 py-10">
       <header className="mb-8">
         <h1 className="text-3xl font-semibold">Log Analyzer</h1>
         <p className="text-slate-400 mt-1">
-          Paste, drop, or pick a sample. AI returns summary, threats, IOCs, and recommended actions.
+          Paste, drop, or pick a sample. AI returns summary, threats, IOCs, highlighted lines, and recommended actions.
         </p>
       </header>
 
@@ -242,129 +268,223 @@ export default function Page() {
         </div>
       </section>
 
-      {result && (
-        <section className="mt-10 space-y-6">
-          <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
-            <div className="flex items-center justify-between mb-2 gap-3 flex-wrap">
-              <h2 className="text-lg font-semibold">Summary</h2>
-              <div className="flex items-center gap-3">
-                <span className="text-xs text-slate-400">
-                  via {result.provider} · confidence {Math.round(result.confidence * 100)}%
-                </span>
-                <button
-                  onClick={copyJson}
-                  className="text-xs px-2 py-1 rounded border border-slate-700 hover:bg-slate-800"
-                >
-                  Copy JSON
-                </button>
-                <button
-                  onClick={downloadMarkdown}
-                  className="text-xs px-2 py-1 rounded border border-slate-700 hover:bg-slate-800"
-                >
-                  Download .md
-                </button>
-              </div>
-            </div>
-            <p className="text-slate-200 leading-relaxed">{result.summary}</p>
-          </div>
-
-          <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
-            <h2 className="text-lg font-semibold mb-3">Detected threats</h2>
-            {result.threats.length === 0 ? (
-              <p className="text-slate-400 text-sm">No threats detected.</p>
-            ) : (
-              <ul className="space-y-3">
-                {result.threats.map((t, i) => (
-                  <li key={i} className="border border-slate-800 rounded-md p-3">
-                    <div className="flex items-center gap-2 mb-1">
-                      <span className={`text-xs px-2 py-0.5 rounded border ${SEVERITY_STYLES[t.severity]}`}>
-                        {t.severity.toUpperCase()}
-                      </span>
-                      <span className="font-medium">{t.name}</span>
-                    </div>
-                    <p className="text-sm text-slate-300">{t.evidence}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-6">
-            <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
-              <h2 className="text-lg font-semibold mb-3">Indicators of compromise</h2>
-              <IOCList label="IPs" items={result.iocs.ips} />
-              <IOCList label="Users" items={result.iocs.users} />
-              <IOCList label="Domains" items={result.iocs.domains} />
-              <IOCList label="Hashes" items={result.iocs.hashes} />
-            </div>
-
-            <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
-              <h2 className="text-lg font-semibold mb-3">Recommended actions</h2>
-              {result.recommended_actions.length === 0 ? (
-                <p className="text-slate-400 text-sm">No actions recommended.</p>
-              ) : (
-                <ol className="list-decimal list-inside space-y-1.5 text-slate-200 text-sm">
-                  {result.recommended_actions.map((a, i) => (
-                    <li key={i}>{a}</li>
-                  ))}
-                </ol>
-              )}
-            </div>
-          </div>
-
-          <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
-            <h2 className="text-lg font-semibold mb-3">Ask follow-up questions</h2>
-            <div className="space-y-3">
-              {qaHistory.map((qa, i) => (
-                <div key={i} className="space-y-1.5">
-                  <div className="text-sm text-indigo-300">Q: {qa.question}</div>
-                  <div className="text-sm text-slate-200 whitespace-pre-wrap pl-4 border-l-2 border-slate-700">
-                    {qa.answer}
-                  </div>
-                  <div className="text-xs text-slate-500 pl-4">via {qa.provider}</div>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 flex gap-2">
-              <input
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !qaLoading) askFollowUp();
-                }}
-                placeholder="e.g. Which IP is most suspicious and why?"
-                className="flex-1 px-3 py-2 rounded bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-              <button
-                onClick={askFollowUp}
-                disabled={qaLoading || !question.trim()}
-                className="px-4 py-2 rounded bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:cursor-not-allowed text-sm font-medium"
-              >
-                {qaLoading ? "..." : "Ask"}
-              </button>
-            </div>
-            {qaError && <div className="text-red-400 text-sm mt-2">{qaError}</div>}
-          </div>
-        </section>
-      )}
+      {result && <Results result={result} logs={logs} qaHistory={qaHistory} question={question} setQuestion={setQuestion} askFollowUp={askFollowUp} qaLoading={qaLoading} qaError={qaError} copyJson={copyJson} downloadMarkdown={downloadMarkdown} />}
     </main>
   );
 }
 
-function IOCList({ label, items }: { label: string; items: string[] }) {
+function Results(props: {
+  result: Analysis;
+  logs: string;
+  qaHistory: QAItem[];
+  question: string;
+  setQuestion: (s: string) => void;
+  askFollowUp: () => void;
+  qaLoading: boolean;
+  qaError: string | null;
+  copyJson: () => void;
+  downloadMarkdown: () => void;
+}) {
+  const { result, logs, qaHistory, question, setQuestion, askFollowUp, qaLoading, qaError, copyJson, downloadMarkdown } = props;
+
   return (
-    <div className="mb-3 last:mb-0">
-      <div className="text-xs uppercase tracking-wider text-slate-400 mb-1">{label}</div>
-      {items && items.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
-          {items.map((x, i) => (
-            <code key={i} className="text-xs px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">
-              {x}
-            </code>
+    <section className="mt-10 space-y-6">
+      <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
+        <div className="flex items-center justify-between mb-2 gap-3 flex-wrap">
+          <h2 className="text-lg font-semibold">Summary</h2>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-slate-400">
+              via {result.provider} - confidence {Math.round(result.confidence * 100)}%
+            </span>
+            <button onClick={copyJson} className="text-xs px-2 py-1 rounded border border-slate-700 hover:bg-slate-800">
+              Copy JSON
+            </button>
+            <button onClick={downloadMarkdown} className="text-xs px-2 py-1 rounded border border-slate-700 hover:bg-slate-800">
+              Download .md
+            </button>
+          </div>
+        </div>
+        <p className="text-slate-200 leading-relaxed">{result.summary}</p>
+      </div>
+
+      <IOCsPanel iocs={result.iocs} />
+
+      <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
+        <h2 className="text-lg font-semibold mb-3">Detected threats</h2>
+        {result.threats.length === 0 ? (
+          <p className="text-slate-400 text-sm">No threats detected.</p>
+        ) : (
+          <ul className="space-y-3">
+            {result.threats.map((t, i) => (
+              <li key={i} className="border border-slate-800 rounded-md p-3">
+                <div className="flex items-center gap-2 mb-1 flex-wrap">
+                  <span className={`text-xs px-2 py-0.5 rounded border ${SEVERITY_BADGE[t.severity]}`}>
+                    {t.severity.toUpperCase()}
+                  </span>
+                  <span className="font-medium">{t.name}</span>
+                </div>
+                {t.plain_explanation && (
+                  <p className="text-sm text-slate-300 italic mb-1">{t.plain_explanation}</p>
+                )}
+                <p className="text-sm text-slate-400">
+                  <span className="text-slate-500">Evidence:</span> {t.evidence}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <AnnotatedLog logs={logs} flagged={result.flagged_lines} />
+
+      <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
+        <h2 className="text-lg font-semibold mb-3">Recommended actions</h2>
+        {result.recommended_actions.length === 0 ? (
+          <p className="text-slate-400 text-sm">No actions recommended.</p>
+        ) : (
+          <ol className="list-decimal list-inside space-y-1.5 text-slate-200 text-sm">
+            {result.recommended_actions.map((a, i) => (
+              <li key={i}>{a}</li>
+            ))}
+          </ol>
+        )}
+      </div>
+
+      <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
+        <h2 className="text-lg font-semibold mb-3">Ask follow-up questions</h2>
+        <div className="space-y-3">
+          {qaHistory.map((qa, i) => (
+            <div key={i} className="space-y-1.5">
+              <div className="text-sm text-indigo-300">Q: {qa.question}</div>
+              <div className="text-sm text-slate-200 whitespace-pre-wrap pl-4 border-l-2 border-slate-700">
+                {qa.answer}
+              </div>
+              <div className="text-xs text-slate-500 pl-4">via {qa.provider}</div>
+            </div>
           ))}
         </div>
+        <div className="mt-3 flex gap-2">
+          <input
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !qaLoading) askFollowUp();
+            }}
+            placeholder="e.g. Which IP is most suspicious and why?"
+            className="flex-1 px-3 py-2 rounded bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          <button
+            onClick={askFollowUp}
+            disabled={qaLoading || !question.trim()}
+            className="px-4 py-2 rounded bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-700 disabled:cursor-not-allowed text-sm font-medium"
+          >
+            {qaLoading ? "..." : "Ask"}
+          </button>
+        </div>
+        {qaError && <div className="text-red-400 text-sm mt-2">{qaError}</div>}
+      </div>
+    </section>
+  );
+}
+
+function IOCsPanel({ iocs }: { iocs: IOCs }) {
+  const groups: Array<{ label: string; items: string[] }> = [
+    { label: "IPs", items: iocs.ips },
+    { label: "Ports", items: iocs.ports },
+    { label: "Event IDs", items: iocs.event_ids },
+    { label: "Users", items: iocs.users },
+    { label: "Domains", items: iocs.domains },
+    { label: "Hashes", items: iocs.hashes },
+  ];
+  const total = groups.reduce((n, g) => n + g.items.length, 0);
+  return (
+    <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="text-lg font-semibold">Indicators of compromise</h2>
+        <span className="text-xs text-slate-400">{total} total</span>
+      </div>
+      {total === 0 ? (
+        <p className="text-slate-400 text-sm">No indicators extracted.</p>
       ) : (
-        <div className="text-xs text-slate-500">none</div>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {groups.map(
+            (g) =>
+              g.items.length > 0 && (
+                <div key={g.label}>
+                  <div className="text-xs uppercase tracking-wider text-slate-400 mb-1.5">{g.label}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {g.items.map((x, i) => (
+                      <code
+                        key={i}
+                        className="text-xs px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200"
+                      >
+                        {x}
+                      </code>
+                    ))}
+                  </div>
+                </div>
+              )
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AnnotatedLog({ logs, flagged }: { logs: string; flagged: FlaggedLine[] }) {
+  const lines = useMemo(() => logs.split(/\r?\n/), [logs]);
+  const flaggedMap = useMemo(() => {
+    const m = new Map<number, FlaggedLine>();
+    flagged.forEach((f) => m.set(f.line_number, f));
+    return m;
+  }, [flagged]);
+
+  return (
+    <div className="p-5 rounded-lg bg-slate-900/60 border border-slate-800">
+      <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+        <h2 className="text-lg font-semibold">Annotated log</h2>
+        <span className="text-xs text-slate-400">
+          {flagged.length} of {lines.length} lines flagged
+        </span>
+      </div>
+      <div className="rounded-md bg-slate-950 border border-slate-800 overflow-hidden">
+        <pre className="text-xs font-mono overflow-x-auto">
+          {lines.map((line, i) => {
+            const lineNum = i + 1;
+            const f = flaggedMap.get(lineNum);
+            const bg = f ? LINE_BG[f.severity] : "";
+            return (
+              <div key={i} className={`flex ${bg}`}>
+                <span className="select-none text-slate-600 px-3 py-0.5 border-r border-slate-800 text-right min-w-[3rem]">
+                  {lineNum}
+                </span>
+                <span className="px-3 py-0.5 whitespace-pre-wrap break-all flex-1">
+                  {line || "\u00A0"}
+                </span>
+                {f && (
+                  <span
+                    className={`text-[10px] px-2 py-0.5 self-center mr-2 rounded border ${SEVERITY_BADGE[f.severity]}`}
+                    title={f.reason}
+                  >
+                    {f.severity.toUpperCase()}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </pre>
+      </div>
+      {flagged.length > 0 && (
+        <ul className="mt-3 space-y-1 text-xs text-slate-300">
+          {flagged.map((f, i) => (
+            <li key={i} className="flex gap-2">
+              <span className={`px-1.5 py-0.5 rounded border text-[10px] ${SEVERITY_BADGE[f.severity]}`}>
+                line {f.line_number}
+              </span>
+              <span className="text-slate-400">{f.reason}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );
@@ -375,19 +495,29 @@ function renderMarkdown(r: Analysis, qa: QAItem[]) {
   lines.push(`# Log Analysis`, ``);
   lines.push(`_Generated by ${r.provider} - confidence ${Math.round(r.confidence * 100)}%_`, ``);
   lines.push(`## Summary`, ``, r.summary, ``);
-  lines.push(`## Threats`, ``);
-  if (r.threats.length === 0) lines.push(`_None detected._`, ``);
-  else r.threats.forEach((t) => lines.push(`- **[${t.severity.toUpperCase()}] ${t.name}** - ${t.evidence}`));
-  lines.push(``, `## Indicators of compromise`, ``);
+  lines.push(`## Indicators of compromise`, ``);
   lines.push(`- IPs: ${r.iocs.ips.join(", ") || "none"}`);
+  lines.push(`- Ports: ${r.iocs.ports.join(", ") || "none"}`);
+  lines.push(`- Event IDs: ${r.iocs.event_ids.join(", ") || "none"}`);
   lines.push(`- Users: ${r.iocs.users.join(", ") || "none"}`);
   lines.push(`- Domains: ${r.iocs.domains.join(", ") || "none"}`);
   lines.push(`- Hashes: ${r.iocs.hashes.join(", ") || "none"}`);
+  lines.push(``, `## Threats`, ``);
+  if (r.threats.length === 0) lines.push(`_None detected._`, ``);
+  else
+    r.threats.forEach((t) => {
+      lines.push(`- **[${t.severity.toUpperCase()}] ${t.name}**`);
+      if (t.plain_explanation) lines.push(`  - ${t.plain_explanation}`);
+      lines.push(`  - Evidence: ${t.evidence}`);
+    });
+  lines.push(``, `## Flagged lines`, ``);
+  if (r.flagged_lines.length === 0) lines.push(`_None._`);
+  else r.flagged_lines.forEach((f) => lines.push(`- Line ${f.line_number} [${f.severity.toUpperCase()}]: ${f.reason}`));
   lines.push(``, `## Recommended actions`, ``);
   if (r.recommended_actions.length === 0) lines.push(`_None._`);
   else r.recommended_actions.forEach((a, i) => lines.push(`${i + 1}. ${a}`));
   if (qa.length > 0) {
-    lines.push(``, `## Follow-up Q&A`, ``);
+    lines.push(``, `## Follow-up Q and A`, ``);
     qa.forEach((x) => lines.push(`**Q:** ${x.question}`, ``, x.answer, ``));
   }
   return lines.join("\n");

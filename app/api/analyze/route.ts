@@ -8,26 +8,44 @@ const SYSTEM_ANALYZE = `You are a security log analysis assistant. The user will
 {
   "summary": "Plain-English overview of what's in the logs (2-4 sentences).",
   "threats": [
-    { "name": "short threat name", "severity": "low|medium|high|critical", "evidence": "specific log line(s) or pattern that triggered this" }
+    {
+      "name": "short threat name",
+      "severity": "low|medium|high|critical",
+      "evidence": "specific log line(s) or pattern that triggered this",
+      "plain_explanation": "one short sentence a non-technical person could understand"
+    }
   ],
   "iocs": {
     "ips": ["..."],
     "users": ["..."],
     "domains": ["..."],
-    "hashes": ["..."]
+    "hashes": ["..."],
+    "ports": ["..."],
+    "event_ids": ["..."]
   },
+  "flagged_lines": [
+    {
+      "line_number": 1,
+      "severity": "low|medium|high|critical",
+      "reason": "why this specific line is suspicious"
+    }
+  ],
   "recommended_actions": ["concrete next step", "..."],
   "confidence": 0.0
 }
 
 Rules:
-- confidence is a number 0..1 representing how sure you are about the analysis given the data.
-- If no threats are present, return an empty threats array.
-- Only include IOCs that actually appear in the logs.
+- Line numbers in flagged_lines are 1-indexed and refer to the input log lines as provided (split by newline).
+- Only flag lines that are actually suspicious; do not flag every line.
+- confidence is a number 0..1 representing how sure you are about the analysis.
+- If no threats are present, return empty arrays for threats and flagged_lines.
+- Only include IOCs that actually appear in the logs. Use empty arrays where nothing applies.
+- ports should be the destination/service ports observed (as strings).
+- event_ids are Windows Event IDs or equivalent numeric identifiers if present.
 - Keep recommended_actions concrete and short.
 - Return ONLY the JSON object.`;
 
-const SYSTEM_QA = `You are a security analyst assistant. The user has already analyzed a log file and now has a follow-up question. You will be given the original logs, the prior analysis, and the new question. Answer the question concisely (3-8 sentences max), referencing specific log lines or IOCs when relevant. Plain text, no markdown, no JSON.`;
+const SYSTEM_QA = `You are a security analyst assistant. The user has already analyzed a log file and now has a follow-up question. You will be given the original logs, the prior analysis, and the new question. Answer concisely (3-8 sentences max), referencing specific log lines, IPs, ports, or event IDs when relevant. Plain text only, no markdown, no JSON.`;
 
 const TRUNCATE_CHARS = 60000;
 
@@ -46,23 +64,41 @@ function safeParseJson(text: string): any | null {
   return null;
 }
 
+function asStringArray(x: any): string[] {
+  return Array.isArray(x) ? x.map((v) => String(v)).filter(Boolean) : [];
+}
+
 function normalize(obj: any) {
   return {
     summary: typeof obj?.summary === "string" ? obj.summary : "",
     threats: Array.isArray(obj?.threats)
-      ? obj.threats.filter((t: any) => t && typeof t.name === "string").map((t: any) => ({
-          name: String(t.name),
-          severity: ["low", "medium", "high", "critical"].includes(t.severity) ? t.severity : "low",
-          evidence: typeof t.evidence === "string" ? t.evidence : "",
-        }))
+      ? obj.threats
+          .filter((t: any) => t && typeof t.name === "string")
+          .map((t: any) => ({
+            name: String(t.name),
+            severity: ["low", "medium", "high", "critical"].includes(t.severity) ? t.severity : "low",
+            evidence: typeof t.evidence === "string" ? t.evidence : "",
+            plain_explanation: typeof t.plain_explanation === "string" ? t.plain_explanation : "",
+          }))
       : [],
     iocs: {
-      ips: Array.isArray(obj?.iocs?.ips) ? obj.iocs.ips.map(String) : [],
-      users: Array.isArray(obj?.iocs?.users) ? obj.iocs.users.map(String) : [],
-      domains: Array.isArray(obj?.iocs?.domains) ? obj.iocs.domains.map(String) : [],
-      hashes: Array.isArray(obj?.iocs?.hashes) ? obj.iocs.hashes.map(String) : [],
+      ips: asStringArray(obj?.iocs?.ips),
+      users: asStringArray(obj?.iocs?.users),
+      domains: asStringArray(obj?.iocs?.domains),
+      hashes: asStringArray(obj?.iocs?.hashes),
+      ports: asStringArray(obj?.iocs?.ports),
+      event_ids: asStringArray(obj?.iocs?.event_ids),
     },
-    recommended_actions: Array.isArray(obj?.recommended_actions) ? obj.recommended_actions.map(String) : [],
+    flagged_lines: Array.isArray(obj?.flagged_lines)
+      ? obj.flagged_lines
+          .filter((f: any) => f && typeof f.line_number === "number")
+          .map((f: any) => ({
+            line_number: Math.max(1, Math.floor(f.line_number)),
+            severity: ["low", "medium", "high", "critical"].includes(f.severity) ? f.severity : "medium",
+            reason: typeof f.reason === "string" ? f.reason : "",
+          }))
+      : [],
+    recommended_actions: asStringArray(obj?.recommended_actions),
     confidence: typeof obj?.confidence === "number" ? Math.max(0, Math.min(1, obj.confidence)) : 0.5,
   };
 }
